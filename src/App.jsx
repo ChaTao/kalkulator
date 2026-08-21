@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
 import {
   ComposedChart, Line, Area, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine, PieChart, Pie, Cell
@@ -240,16 +240,19 @@ const PeriodSwitch = ({ period, onChange }) => (
   </div>
 );
 
-const Tab = ({ active, label, icon: Icon, onClick }) => (
-  <button onClick={onClick} style={{
-    display: "flex", alignItems: "center", gap: 7, padding: "10px 22px", borderRadius: 12,
-    border: "none", cursor: "pointer", fontSize: 13, fontWeight: 600,
-    background: active ? "rgba(255,255,255,0.85)" : "transparent",
-    color: active ? "#1d1d1f" : "#86868b",
-    boxShadow: active ? "0 2px 10px rgba(0,0,0,0.08)" : "none",
-    transition: "all 0.25s ease",
-  }}><Icon size={15} strokeWidth={2.2} />{label}</button>
-);
+const Tab = ({ active, label, icon: Icon, onClick }) => {
+  const TabIcon = Icon;
+  return (
+    <button onClick={onClick} style={{
+      display: "flex", alignItems: "center", gap: 7, padding: "10px 22px", borderRadius: 12,
+      border: "none", cursor: "pointer", fontSize: 13, fontWeight: 600,
+      background: active ? "rgba(255,255,255,0.85)" : "transparent",
+      color: active ? "#1d1d1f" : "#86868b",
+      boxShadow: active ? "0 2px 10px rgba(0,0,0,0.08)" : "none",
+      transition: "all 0.25s ease",
+    }}><TabIcon size={15} strokeWidth={2.2} />{label}</button>
+  );
+};
 
 const CTip = ({ active, payload, period }) => {
   if (!active || !payload?.length) return null;
@@ -263,7 +266,7 @@ const CTip = ({ active, payload, period }) => {
       boxShadow: "0 16px 48px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.8)",
     }}>
       <div style={{ color: "#86868b", fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 10 }}>Auslastung {d.util} %</div>
-      {[{ l: "Mischsatz", v: `${d.rate} €/h`, c: "#007AFF" }, { l: `Umsatz ${sfx}`, v: fmtEur(d.revenue * mul), c: "#AF52DE" }, { l: `Äquiv. Brutto ${sfx}`, v: fmtEur(fmtR50(d.brutto * mul)), c: "#34C759" }].map(i => (
+      {[{ l: "Staffelsatz", v: `${d.rate} €/h`, c: "#007AFF" }, { l: `Umsatz ${sfx}`, v: fmtEur(d.revenue * mul), c: "#AF52DE" }, { l: `Äquiv. Brutto ${sfx}`, v: fmtEur(fmtR50(d.brutto * mul)), c: "#34C759" }].map(i => (
         <div key={i.l} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}><div style={{ width: 8, height: 8, borderRadius: "50%", background: i.c }} /><span style={{ color: "#86868b", fontSize: 12 }}>{i.l}</span></div>
           <span style={{ color: "#1d1d1f", fontSize: 13, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{i.v}</span>
@@ -281,15 +284,32 @@ export default function StaffelKalkulator() {
   const [manRates, setManRates] = useState(null);
   const [period, setPeriod] = useState("month");
   const [tab, setTab] = useState("mix");
+  const [staffelMax, setStaffelMax] = useState(null);
+  const [staffelMin, setStaffelMin] = useState(null);
 
   const totS = wts.reduce((s, w) => s + w.share, 0);
   const blend = useMemo(() => totS === 0 ? 0 : wts.reduce((s, w) => s + w.rate * (w.share / totS), 0), [wts, totS]);
-  const mx = Math.round(blend * 1.15), mn = Math.round(blend * 0.85);
+  const mxDefault = Math.round(blend * 1.15), mnDefault = Math.round(blend * 0.85);
+  const staffelMaxMin = Math.ceil(blend);
+  const staffelMaxMax = Math.floor(blend * 2);
+  const staffelMinMin = Math.ceil(blend * 0.5);
+  const staffelMinMax = Math.floor(blend);
+  const mx = clamp(staffelMax ?? mxDefault, staffelMaxMin, staffelMaxMax);
+  const mn = clamp(staffelMin ?? mnDefault, staffelMinMin, staffelMinMax);
   const cRates = useMemo(() => genCurve(mx, mn, cf), [mx, mn, cf]);
   const sRates = editMode === "manual" && manRates ? manRates : cRates;
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setStaffelMax(current => current == null ? current : clamp(current, staffelMaxMin, staffelMaxMax));
+      setStaffelMin(current => current == null ? current : clamp(current, staffelMinMin, staffelMinMax));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [staffelMaxMin, staffelMaxMax, staffelMinMin, staffelMinMax]);
+
   const toMan = useCallback(() => { setManRates({ ...cRates }); setEditMode("manual"); }, [cRates]);
   const toCurve = useCallback(() => setEditMode("curve"), []);
+  const selectCurvePreset = useCallback(value => { setCf(value); setEditMode("curve"); }, []);
   const setMR = useCallback((u, v) => setManRates(p => ({ ...p, [u]: v })), []);
   const setWT = (k, f, v) => setWts(p => p.map(w => w.key === k ? { ...w, [f]: v } : w));
 
@@ -297,9 +317,8 @@ export default function StaffelKalkulator() {
   const pSfx = period === "year" ? "/Jahr" : "/Monat";
   const pLbl = period === "year" ? "Jahres" : "Monats";
 
-  const cdMix = useMemo(() => UTILIZATIONS.map(u => ({ util: u, rate: Math.round(blend), revenue: calcMRev(blend, u), brutto: calcMBrutto(blend, u) })), [blend]);
   const cdStf = useMemo(() => UTILIZATIONS.map(u => ({ util: u, rate: sRates[u], revenue: calcMRev(sRates[u], u), brutto: calcMBrutto(sRates[u], u) })), [sRates]);
-  const cd = tab === "mix" ? cdMix : cdStf;
+  const cd = cdStf;
   const cds = cd.map(d => ({ ...d, revS: d.revenue * mul, brS: d.brutto * mul }));
 
   const pie = wts.filter(w => w.share > 0).map(w => ({ name: w.label, value: w.share, color: w.color }));
@@ -506,7 +525,7 @@ export default function StaffelKalkulator() {
           })()}
 
           {/* Aufschlüsselung bei 80% */}
-          <div style={{ ...G.card, padding: "24px 30px", marginBottom: 28 }}>
+          <div style={{ ...G.card, padding: "24px 30px", marginBottom: 22 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 16 }}>
               <ChevronRight size={12} color="#86868b" strokeWidth={2.5} />
               <span style={{ fontSize: 10, fontWeight: 700, color: "#86868b", letterSpacing: "0.08em", textTransform: "uppercase" }}>Aufschlüsselung bei 80 % Auslastung</span>
@@ -536,6 +555,36 @@ export default function StaffelKalkulator() {
               </div>
             </div>
           </div>
+
+          {/* Kurven-Vorschau */}
+          <div style={{ ...G.card, padding: "20px 26px", marginBottom: 28 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <TrendingUp size={14} color="#007AFF" strokeWidth={2.2} />
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#86868b", letterSpacing: "0.06em", textTransform: "uppercase" }}>Staffelkurve</span>
+              </div>
+              <span style={{ fontSize: 13, fontWeight: 700, color: "#007AFF", fontVariantNumeric: "tabular-nums" }}>
+                {mn}–{mx} €/h
+                <span style={{ fontSize: 11, color: "#86868b", fontWeight: 500, marginLeft: 6 }}>bei {editMode === "manual" ? "Manuell" : cLabels.find(cl => Math.abs(cf - cl.v) < 0.05)?.l || "Benutzerdefiniert"}{staffelMax != null || staffelMin != null ? " (angepasst)" : ""}</span>
+              </span>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {cLabels.map(cl => {
+                const active = editMode === "curve" && Math.abs(cf - cl.v) < 0.05;
+                const CI = cl.I;
+                return (
+                  <button key={cl.v} onClick={() => selectCurvePreset(cl.v)} aria-pressed={active} style={{
+                    display: "flex", alignItems: "center", gap: 5, padding: "8px 14px", borderRadius: 10,
+                    border: `1.5px solid ${active ? "#007AFF" : "rgba(0,0,0,0.08)"}`,
+                    background: active ? "rgba(0,122,255,0.1)" : "rgba(255,255,255,0.6)",
+                    color: active ? "#007AFF" : "#86868b", cursor: "pointer", fontSize: 12, fontWeight: 600,
+                    backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)",
+                    transition: "all 0.2s ease",
+                  }}><CI size={12} strokeWidth={2.2} />{cl.l}</button>
+                );
+              })}
+            </div>
+          </div>
         </>)}
 
         {/* ═══════════════════ STAFFEL TAB ═══════════════════ */}
@@ -547,7 +596,7 @@ export default function StaffelKalkulator() {
             <Layers size={16} color="#34C759" strokeWidth={2.2} />
             <span style={{ fontSize: 13, color: "#1d8348" }}>Mischsatz:</span>
             <span style={{ fontSize: 16, fontWeight: 800, color: "#34C759" }}>{Math.round(blend)} €/h</span>
-            <span style={{ fontSize: 12, color: "#86868b" }}>→ Staffelbereich {mn}–{mx} €/h (±15 %)</span>
+            <span style={{ fontSize: 12, color: "#86868b" }}>→ Staffelbereich {mn}–{mx} €/h{staffelMax == null && staffelMin == null ? " (±15 %)" : " (angepasst)"}</span>
           </div>
 
           <div style={{ ...G.pill, display: "flex", gap: 4, padding: 4, width: "fit-content", marginBottom: 22 }}>
@@ -564,28 +613,43 @@ export default function StaffelKalkulator() {
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                   <div style={{
-                    padding: "16px 18px", borderRadius: 14, textAlign: "center",
+                    padding: "16px 18px", borderRadius: 14,
                     background: "rgba(255,149,0,0.08)", border: "1px solid rgba(255,149,0,0.2)",
                   }}>
-                    <div style={{ fontSize: 11, color: "#FF9500", marginBottom: 4, fontWeight: 600 }}>Höchstsatz</div>
-                    <div style={{ fontSize: 26, fontWeight: 800, color: "#FF9500", letterSpacing: "-0.02em" }}>{mx} €/h</div>
-                    <div style={{ fontSize: 10, color: "#86868b", marginTop: 3 }}>niedrige Auslastung</div>
+                    <div style={{ fontSize: 11, color: "#FF9500", marginBottom: 8, fontWeight: 600, textAlign: "center" }}>Höchstsatz</div>
+                    <div style={{ display: "flex", justifyContent: "center" }}>
+                      <Stepper value={mx} min={staffelMaxMin} max={staffelMaxMax} step={1} onChange={v => setStaffelMax(v)} unit="€/h" color="#FF9500" big />
+                    </div>
+                    <div style={{ fontSize: 10, color: "#86868b", marginTop: 6, textAlign: "center" }}>niedrige Auslastung</div>
                   </div>
                   <div style={{
-                    padding: "16px 18px", borderRadius: 14, textAlign: "center",
+                    padding: "16px 18px", borderRadius: 14,
                     background: "rgba(0,122,255,0.08)", border: "1px solid rgba(0,122,255,0.2)",
                   }}>
-                    <div style={{ fontSize: 11, color: "#007AFF", marginBottom: 4, fontWeight: 600 }}>Mindestsatz</div>
-                    <div style={{ fontSize: 26, fontWeight: 800, color: "#007AFF", letterSpacing: "-0.02em" }}>{mn} €/h</div>
-                    <div style={{ fontSize: 10, color: "#86868b", marginTop: 3 }}>volle Auslastung</div>
+                    <div style={{ fontSize: 11, color: "#007AFF", marginBottom: 8, fontWeight: 600, textAlign: "center" }}>Mindestsatz</div>
+                    <div style={{ display: "flex", justifyContent: "center" }}>
+                      <Stepper value={mn} min={staffelMinMin} max={staffelMinMax} step={1} onChange={v => setStaffelMin(v)} unit="€/h" color="#007AFF" big />
+                    </div>
+                    <div style={{ fontSize: 10, color: "#86868b", marginTop: 6, textAlign: "center" }}>volle Auslastung</div>
                   </div>
                 </div>
-                <div style={{
-                  display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px",
-                  borderRadius: 12, background: "rgba(52,199,89,0.08)", border: "1px solid rgba(52,199,89,0.2)", marginTop: 16,
-                }}>
-                  <span style={{ fontSize: 12, color: "#34C759", fontWeight: 600 }}>Rabattspanne</span>
-                  <span style={{ fontSize: 18, fontWeight: 800, color: "#34C759" }}>{Math.round((1 - mn / mx) * 100)} %</span>
+                <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+                  <div style={{
+                    flex: 1, display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px",
+                    borderRadius: 12, background: "rgba(52,199,89,0.08)", border: "1px solid rgba(52,199,89,0.2)",
+                  }}>
+                    <span style={{ fontSize: 12, color: "#34C759", fontWeight: 600 }}>Rabattspanne</span>
+                    <span style={{ fontSize: 18, fontWeight: 800, color: "#34C759" }}>{mx > 0 ? Math.round((1 - mn / mx) * 100) : 0} %</span>
+                  </div>
+                  {(staffelMax != null || staffelMin != null) && (
+                    <button onClick={() => { setStaffelMax(null); setStaffelMin(null); }} style={{
+                      padding: "12px 16px", borderRadius: 12, border: "1px solid rgba(0,0,0,0.08)",
+                      background: "rgba(255,255,255,0.6)", color: "#86868b", cursor: "pointer",
+                      fontSize: 11, fontWeight: 600, whiteSpace: "nowrap",
+                      backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)",
+                      transition: "all 0.2s ease",
+                    }}>±15 % Reset</button>
+                  )}
                 </div>
               </div>
               <div style={{ ...G.card, padding: "24px 28px" }}>
@@ -599,7 +663,7 @@ export default function StaffelKalkulator() {
                     const active = Math.abs(cf - cl.v) < 0.05;
                     const CI = cl.I;
                     return (
-                      <button key={cl.v} onClick={() => setCf(cl.v)} style={{
+                      <button key={cl.v} onClick={() => selectCurvePreset(cl.v)} aria-pressed={active} style={{
                         display: "flex", alignItems: "center", gap: 6, padding: "9px 14px", borderRadius: 11,
                         border: `1.5px solid ${active ? "#007AFF" : "rgba(0,0,0,0.08)"}`,
                         background: active ? "rgba(0,122,255,0.1)" : "rgba(255,255,255,0.6)",
@@ -638,7 +702,7 @@ export default function StaffelKalkulator() {
         {/* ═══════════════════ CHART ═══════════════════ */}
         <div style={{ ...G.card, padding: "24px 10px 10px 0", marginBottom: 28 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 24px 16px", flexWrap: "wrap", gap: 8 }}>
-            <span style={{ fontSize: 15, fontWeight: 700, color: "#1d1d1f" }}>{tab === "mix" ? "Mischsatz" : "Staffelsatz"} und {pLbl}umsatz nach Auslastung</span>
+            <span style={{ fontSize: 15, fontWeight: 700, color: "#1d1d1f" }}>{tab === "mix" ? "Gestaffelter Mischsatz" : "Staffelsatz"} und {pLbl}umsatz nach Auslastung</span>
             <span style={{ fontSize: 11, color: "#86868b", fontWeight: 600 }}>Beträge {period === "year" ? "jährlich" : "monatlich"}</span>
           </div>
           <div className="sk-chart-container">
@@ -664,7 +728,7 @@ export default function StaffelKalkulator() {
             </ResponsiveContainer>
           </div>
           <div style={{ display: "flex", justifyContent: "center", gap: 24, padding: "12px 0 8px", flexWrap: "wrap" }}>
-            {[{ c: "#007AFF", l: tab === "mix" ? "Mischsatz (€/h)" : "Staffelsatz (€/h)", d: false }, { c: "#AF52DE", l: `Umsatz ${pSfx}`, d: false }, { c: "#34C759", l: `Äquiv. Bruttogehalt ${pSfx}`, d: true }].map(x => (
+            {[{ c: "#007AFF", l: "Staffelsatz (€/h)", d: false }, { c: "#AF52DE", l: `Umsatz ${pSfx}`, d: false }, { c: "#34C759", l: `Äquiv. Bruttogehalt ${pSfx}`, d: true }].map(x => (
               <div key={x.l} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#86868b" }}>
                 <div style={{ width: 16, height: x.d ? 0 : 2, background: x.c, borderTop: x.d ? `2px dashed ${x.c}` : "none" }} />{x.l}
               </div>
@@ -675,21 +739,28 @@ export default function StaffelKalkulator() {
         {/* ═══════════════════ TABLE ═══════════════════ */}
         <div style={{ ...G.card, overflow: "hidden", marginBottom: 28 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 24px 14px", borderBottom: "1px solid rgba(0,0,0,0.05)", flexWrap: "wrap", gap: 8 }}>
-            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: "#1d1d1f" }}>{tab === "mix" ? "Übersicht Mischkalkulation" : "Staffelübersicht"}</h3>
+            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: "#1d1d1f" }}>{tab === "mix" ? "Mischsatz vs. Staffelung" : "Staffelübersicht"}</h3>
             <span style={{
               fontSize: 11, fontWeight: 700, color: "#86868b",
               background: "rgba(0,0,0,0.04)", padding: "5px 12px", borderRadius: 8,
             }}>{period === "year" ? "Jahreswerte" : "Monatswerte"}</span>
           </div>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 640 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: tab === "mix" ? 740 : 640 }}>
               <thead><tr>
-                {["Auslastung", period === "year" ? "Std./Jahr" : "Std./Monat", "€/Stunde", `Umsatz${pSfx}`, `Äquiv. Brutto${pSfx}`].map((h, i) => (
+                {[
+                  "Auslastung",
+                  period === "year" ? "Std./Jahr" : "Std./Monat",
+                  ...(tab === "mix" ? ["Mischsatz"] : []),
+                  "Staffelsatz",
+                  `Umsatz${pSfx}`,
+                  `Äquiv. Brutto${pSfx}`,
+                ].map((h, i) => (
                   <th key={h} style={{ padding: "12px 16px", textAlign: i === 0 ? "left" : "right", fontSize: 11, fontWeight: 700, color: "#86868b", letterSpacing: "0.04em", textTransform: "uppercase", borderBottom: "1px solid rgba(0,0,0,0.06)", background: "rgba(0,0,0,0.02)" }}>{h}</th>
                 ))}
               </tr></thead>
               <tbody>
-                {cd.map((d, i) => {
+                {cd.map(d => {
                   const isR = d.util === 70 || d.util === 80;
                   const hb = PRODUCTIVE_DAYS_YEAR / 12 * d.util / 100 * 8;
                   const hrs = period === "year" ? Math.round(hb * 12) : Math.round(hb);
@@ -697,6 +768,9 @@ export default function StaffelKalkulator() {
                     <tr key={d.util} style={{ background: isR ? "rgba(52,199,89,0.06)" : "transparent", transition: "background 0.2s" }}>
                       <td style={{ padding: "12px 16px", fontWeight: 700, fontSize: 13, color: isR ? "#34C759" : "#1d1d1f", borderBottom: "1px solid rgba(0,0,0,0.04)" }}>{d.util} %</td>
                       <td style={{ padding: "12px 16px", textAlign: "right", fontSize: 13, color: "#86868b", fontVariantNumeric: "tabular-nums", borderBottom: "1px solid rgba(0,0,0,0.04)" }}>{hrs.toLocaleString("de-DE")}</td>
+                      {tab === "mix" && (
+                        <td style={{ padding: "12px 16px", textAlign: "right", fontSize: 13, fontWeight: 600, color: "#86868b", fontVariantNumeric: "tabular-nums", borderBottom: "1px solid rgba(0,0,0,0.04)" }}>{Math.round(blend)} €</td>
+                      )}
                       <td style={{ padding: "12px 16px", textAlign: "right", fontSize: 14, fontWeight: 800, color: "#007AFF", fontVariantNumeric: "tabular-nums", borderBottom: "1px solid rgba(0,0,0,0.04)" }}>{d.rate} €</td>
                       <td style={{ padding: "12px 16px", textAlign: "right", fontSize: 13, fontWeight: 600, color: "#AF52DE", fontVariantNumeric: "tabular-nums", borderBottom: "1px solid rgba(0,0,0,0.04)" }}>{fmtEur(Math.round(d.revenue * mul))}</td>
                       <td style={{ padding: "12px 16px", textAlign: "right", fontSize: 13, fontWeight: 600, color: "#34C759", fontVariantNumeric: "tabular-nums", borderBottom: "1px solid rgba(0,0,0,0.04)" }}>{fmtEur(fmtR50(d.brutto * mul))}</td>
